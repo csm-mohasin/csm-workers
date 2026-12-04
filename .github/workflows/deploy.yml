@@ -1,0 +1,70 @@
+name: Deploy Cloudflare Workers
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'workers/**/worker.js'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Deploy changed workers
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          # Find all changed worker.js files
+          CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD | grep '^workers/.*/worker\.js$')
+
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No worker.js files changed. Skipping."
+            exit 0
+          fi
+
+          FAILED=0
+
+          for FILE in $CHANGED_FILES; do
+            # Extract worker name from path: workers/WORKER_NAME/worker.js
+            WORKER_NAME=$(echo "$FILE" | cut -d'/' -f2)
+            echo ""
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "▶ Deploying: $WORKER_NAME"
+            echo "  File: $FILE"
+
+            RESPONSE=$(curl -s -w "\n%{http_code}" -X PUT \
+              "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/$WORKER_NAME" \
+              -H "Authorization: Bearer $CF_API_TOKEN" \
+              -F "metadata={\"main_module\":\"worker.js\",\"compatibility_date\":\"2024-09-23\"};type=application/json" \
+              -F "worker.js=@$FILE;type=application/javascript+module")
+
+            HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
+            BODY=$(echo "$RESPONSE" | head -n -1)
+
+            SUCCESS=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('success','false'))" 2>/dev/null)
+
+            if [ "$SUCCESS" = "True" ] || [ "$SUCCESS" = "true" ]; then
+              echo "  ✅ $WORKER_NAME deployed successfully!"
+            else
+              echo "  ❌ $WORKER_NAME deploy FAILED (HTTP $HTTP_CODE)"
+              ERROR=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); errs=d.get('errors',[]); print(', '.join([e.get('message','?') for e in errs]))" 2>/dev/null)
+              echo "  Error: $ERROR"
+              echo "  Full response: $BODY"
+              FAILED=1
+            fi
+          done
+
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          if [ "$FAILED" = "1" ]; then
+            echo "❌ One or more workers failed to deploy. Check logs above."
+            exit 1
+          else
+            echo "✅ All workers deployed successfully!"
+          fi
