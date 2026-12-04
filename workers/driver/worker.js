@@ -70,6 +70,7 @@ export default {
             if (path === '/cloudinary/upload')        return await handleCloudinaryUpload(request, env);
             if (path === '/cloudinary/delete')        return await handleCloudinaryDelete(request, env);
             if (path === '/cloudinary/sync-usage')    return await handleSyncUsage(request, env);
+            if (path === '/key')                      return await handleKey(request, env);
             if (path === '/health')                   return await handleHealth(request, env);
         } catch (e) {
             const isKnown = e instanceof AuthError || e instanceof ConfigError || e instanceof AppError;
@@ -97,7 +98,7 @@ async function handleHealth(request, env) {
 
     // 1. Env vars
     const required = ['FIREBASE_PROJECT_ID', 'FIREBASE_DB_URL', 'ALLOWED_UID', 'ALLOWED_ORIGIN', 'CLOUDINARY_ACCOUNTS'];
-    const optional = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_PRIVATE_KEY'];
+    const optional = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_PRIVATE_KEY', 'MASTER_KEY'];
     report.checks.env_vars = {};
     for (const k of required) {
         report.checks.env_vars[k] = env[k] ? '✅ set' : '❌ MISSING';
@@ -168,6 +169,27 @@ async function handleHealth(request, env) {
         : 'Fix the ❌ items above, then try uploading again.';
 
     return jsonResponse(report, report.status === 'OK' ? 200 : 500, env);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   POST /key — returns the master encryption key (owner only)
+   Secret MASTER_KEY = any long secret text you choose (24+ chars)
+   ══════════════════════════════════════════════════════════════ */
+async function handleKey(request, env) {
+    if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405, env);
+    const secret = (env.MASTER_KEY || '').trim();
+    if (!secret) return jsonResponse({ error: 'MASTER_KEY secret is not set on the Worker.' }, 501, env);
+    if (secret.length < 24) return jsonResponse({ error: 'MASTER_KEY is too short — use at least 24 characters (32+ recommended).' }, 500, env);
+    try {
+        await verifyFirebaseIdToken(getBearerToken(request), env, { requireOwnerUid: true });
+    } catch (e) {
+        return jsonResponse({ error: e.message, type: e.constructor.name }, e.status || 401, env);
+    }
+    // Your secret text -> 32-byte AES-256 key (SHA-256)
+    const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+    const res = jsonResponse({ key: bufToB64Url(raw).replace(/-/g, '+').replace(/_/g, '/') + '=' }, 200, env);
+    res.headers.set('Cache-Control', 'no-store');
+    return res;
 }
 
 /* ══════════════════════════════════════════════════════════════
