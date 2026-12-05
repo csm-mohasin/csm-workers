@@ -49,6 +49,8 @@ function checkEnv(env) {
 /* ─── Entry ─────────────────────────────────────────────────── */
 export default {
     async fetch(request, env) {
+        // remember the caller's Origin for CORS (copy of env, so concurrent requests never mix)
+        env = Object.assign({}, env, { __origin: request.headers.get('Origin') || '' });
         if (request.method === 'OPTIONS') return corsPreflightResponse(env);
 
         // Check all env vars first — return clear error if anything missing
@@ -643,7 +645,7 @@ async function handleDrive(request, url, env) {
     const headers = {
         'Content-Type':  driveRes.headers.get('Content-Type') || 'application/octet-stream',
         'Cache-Control': 'private, max-age=3600',
-        'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN || '*',
+        'Access-Control-Allow-Origin': corsOrigin(env),
     };
     if (dl) headers['Content-Disposition'] = `attachment; filename="${url.searchParams.get('name') || fileId}"`;
     return new Response(driveRes.body, { status: 200, headers });
@@ -686,14 +688,25 @@ function bufToB64Url(buf) { let bin=''; new Uint8Array(buf).forEach(b=>bin+=Stri
 /* ══════════════════════════════════════════════════════════════
    Response helpers
    ══════════════════════════════════════════════════════════════ */
+/** ALLOWED_ORIGIN may hold several origins separated by commas. The Android app (bundled web
+ *  code) runs from https://localhost, so that's always allowed too. */
+function corsOrigin(env) {
+    const list = String(env?.ALLOWED_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
+    const extra = ['https://localhost', 'http://localhost', 'capacitor://localhost'];
+    const o = env?.__origin || '';
+    if (o && (list.includes(o) || extra.includes(o))) return o;
+    return list[0] || '*';
+}
+
 function corsPreflightResponse(env) {
     return new Response(null, {
         status: 204,
         headers: {
-            'Access-Control-Allow-Origin':  env?.ALLOWED_ORIGIN || '*',
+            'Access-Control-Allow-Origin':  corsOrigin(env),
             'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type, Authorization',
             'Access-Control-Max-Age':       '86400',
+            'Vary': 'Origin',
         }
     });
 }
@@ -701,7 +714,7 @@ function jsonResponse(obj, status, env) {
     return new Response(JSON.stringify(obj, null, 2), {
         status,
         headers: {
-            'Access-Control-Allow-Origin':  env?.ALLOWED_ORIGIN || '*',
+            'Access-Control-Allow-Origin':  corsOrigin(env),
             'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type, Authorization',
             'Content-Type': 'application/json',
