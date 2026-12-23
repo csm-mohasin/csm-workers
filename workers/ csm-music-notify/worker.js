@@ -189,8 +189,10 @@ function splitReply(text) {
 
 // বড় উত্তর শুধু চাইলে (গল্প, তালিকা, বিস্তারিত) আর নিজের ক্ষতির কথা এলে
 function wantsLong(said) {
+  // "গল্প করবো / করি" মানে আড্ডা দেওয়া, বড় গল্প শোনা না
+  const s = said.normalize("NFC").replace(/(গল্প|golpo|galpo)\s*(-?টল্প\s*)?(কর|kor)\S*/gi, "আড্ডা");
   return /গল্প|কাহিনী|বিস্তারিত|বুঝিয়ে|ব্যাখ্যা|তালিকা|লিস্ট|কবিতা|রেসিপি|কিভাবে|কীভাবে|golpo|story|list|bistarito|bujhiye|explain|details?|recipe|kivabe|kibhabe|how to|আত্মহত্যা|মরে যে|মরতে|বাঁচতে|suicide|morte|bachte|more jete/i
-    .test(said.normalize("NFC")) ;
+    .test(s);
 }
 
 // সীমায় ঠেকে থেমে গেলে শেষের অসম্পূর্ণ বাক্যটা বাদ, যাতে কাটা কথা না যায়
@@ -214,11 +216,20 @@ function shorten(text) {
   return out;
 }
 
+// cat যে নামে ডাকবে (সব user-এর জন্য এই একটাই নাম)
+const CAT_USER_NAME = "সামিয়া";
+
+// আগের আলাপ দেখে model তবু শুরুতে নাম বসালে সেটা কেটে দেয়
+function dropName(text, name) {
+  return text.normalize("NFC").replace(new RegExp(`^\\s*${name.normalize("NFC")}(\\s+রে)?\\s*[,!।…]+\\s*`), "");
+}
+
 // ---------- Cat AI (Workers AI; binding-এর নাম: AI) ----------
 async function catReply(payload, env) {
   try {
     await verifyFirebaseIdToken(String(payload.idToken || ""), env.FCM_PROJECT_ID);
-    const name = String(payload.name || "").slice(0, 40);
+    const name = CAT_USER_NAME;
+    const callName = Math.random() < 0.25; // প্রতি ৪ বারে গড়ে ১ বার নাম ধরে
     const song = String(payload.song || "").slice(0, 80);
     const history = (Array.isArray(payload.history) ? payload.history : []).slice(-8).map(m => ({
       role: m?.r === "user" ? "user" : "assistant",
@@ -251,11 +262,15 @@ async function catReply(payload, env) {
       "ব্যবহারকারী পরে কিছু মনে করিয়ে দিতে বা ডাকতে বললে উত্তরের শুরুতে [REMIND:মিনিট:কী মনে করাতে হবে] সংকেত দাও, মিনিট ইংরেজি অঙ্কে (যেমন [REMIND:5:ঘুমাতে যাও])। সময় না বললে সংকেত না দিয়ে কত মিনিট পর তা জিজ্ঞেস করো।",
       `এখন বাংলাদেশ সময় ${new Date(Date.now() + 6 * 3600000).toISOString().slice(11, 16)} (২৪ ঘণ্টা)। ঘড়ির সময় বললে সেখান থেকে মিনিট হিসাব করো।`,
       `এখন তোমার মেজাজ: ${catMoods[payload.catMood] || catMoods.happy}। কথায় সেটা ফুটে উঠুক, তবে প্রতিবার ঘোষণা করবে না।`,
+      "'গল্প করবো' বা 'আড্ডা দেবো' মানে তোমার সাথে ছোট ছোট কথায় আলাপ, গল্প শোনানো না। 'আচ্ছা, বলো!' ধরনের সাড়া দাও। " +
+      "সে কোনো পরামর্শ বা শাসন মানতে না চাইলে একই কথা আর চাপাবে না, তার ইচ্ছায় সায় দাও।",
       "ব্যবহারকারীর মন আগে বোঝো। মাঝে মাঝে শাসন করো, মাঝে মাঝে ইচ্ছা করে মজা, ফাজলামি বা খোঁচা দাও; প্রতিবার একই ঢং না। " +
       "সে দুঃখী, কষ্টে, অসুস্থ বা চিন্তিত হলে খোঁচা, বকা, অভিমান কিছুই না, শুধু মায়া দিয়ে কথা বলো। চেহারা, শরীর, পরিবার বা ধর্ম নিয়ে খোঁচা দেবে না।",
       plays >= 3 ? `সে আজ এই গানটা ${plays} বার শুনেছে। সুযোগ বুঝে জিজ্ঞেস করতে পারো: মুখস্থ করছে কিনা, কারো কথা মনে পড়ে কিনা, সে কে।` : "",
       "ঢংটা এরকম: 'অনেকক্ষণ ফোন চালাচ্ছো তো! একটু চোখ বিশ্রাম দাও 👀' / 'আহা... কী হয়েছে বলবে? 🥺' / 'হাহা ধরা পড়ে গেছো! ২৫ মিনিট মন দিয়ে করবে? 😹'",
-      name ? `ব্যবহারকারীর নাম ${name}। মাঝে মাঝে নাম ধরে ডাকো।` : "",
+      callName
+        ? `ব্যবহারকারীর নাম ${name}। এবার একবার আদর করে নাম ধরে ডাকো।`
+        : `ব্যবহারকারীর নাম ${name}, তবে এবার উত্তরে নাম লিখবে না।`,
       song ? `এখন বাজছে: ${song}। প্রাসঙ্গিক হলে গানটার কথা বলো।` : "",
       `এখন ${partOfDay((new Date().getUTCHours() + 6) % 24)}। দরকার না হলে সময়ের কথা তুলবে না।`,
       // ⚠️ এই অংশটা স্পষ্ট করে বলা জরুরি: পরের ২ লাইন অবশ্যই "ব্যবহারকারী" নিজে যা বলতে/টাইপ করতে পারে তাই হতে হবে
@@ -276,7 +291,8 @@ async function catReply(payload, env) {
     });
     const { action, query, text } = parseAction(wholeSentences(out, limit));
     const parts = splitReply(text);
-    const reply = long ? parts.reply : shorten(parts.reply);
+    const written = callName ? parts.reply : dropName(parts.reply, name);
+    const reply = long ? written : shorten(written);
     const options = parts.options;
     console.log("cat AI reply:", reply || "(খালি)");
     return json({ reply, options, action, query });
