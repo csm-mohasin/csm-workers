@@ -187,6 +187,24 @@ function splitReply(text) {
   return { reply, options };
 }
 
+// বড় উত্তর শুধু চাইলে (গল্প, তালিকা, বিস্তারিত) আর নিজের ক্ষতির কথা এলে
+function wantsLong(said) {
+  return /গল্প|কাহিনী|বিস্তারিত|বুঝিয়ে|ব্যাখ্যা|তালিকা|লিস্ট|কবিতা|রেসিপি|কিভাবে|কীভাবে|golpo|story|list|bistarito|bujhiye|explain|details?|recipe|kivabe|kibhabe|how to|আত্মহত্যা|মরে যে|মরতে|বাঁচতে|suicide|morte|bachte|more jete/i
+    .test(said.normalize("NFC")) ;
+}
+
+// model বেশি লিখে ফেললে প্রথম এক-দুই বাক্যই রাখে
+function shorten(text) {
+  const sentences = text.match(/[^।?!\n]+[।?!]*[^\u0980-\u09FFa-zA-Z0-9।?!\n]*/g) || [text];
+  let out = "";
+  for (const s of sentences) {
+    const next = (out + " " + s.trim()).trim();
+    if (out && next.split(/\s+/).length > 9) break;
+    out = next;
+  }
+  return out;
+}
+
 // ---------- Cat AI (Workers AI; binding-এর নাম: AI) ----------
 async function catReply(payload, env) {
   try {
@@ -200,7 +218,7 @@ async function catReply(payload, env) {
     const said = String(payload.said || "").slice(0, 300);
     const hint = String(payload.hint || "").slice(0, 40);
     const topics = ["খাবার", "গান", "ঘুম", "স্বপ্ন", "পড়া বা কাজ", "বন্ধু", "প্রকৃতি", "মজার কল্পনা", "ছোটবেলা", "শরীরের যত্ন"];
-    const styles = ["একটা প্রশ্ন করো", "হালকা খোঁচা দাও", "ছোট্ট গল্প বলো", "ছোট চ্যালেঞ্জ দাও", "আদর করে কিছু বলো"];
+    const styles = ["একটা প্রশ্ন করো", "হালকা খোঁচা দাও", "ছোট চ্যালেঞ্জ দাও", "আদর করে কিছু বলো"];
     const any = a => a[Math.floor(Math.random() * a.length)];
     const catMoods = {
       happy: "খুশি, ফুরফুরে, মজা করতে চাও",
@@ -211,10 +229,13 @@ async function catReply(payload, env) {
       loving: "আদুরে, মায়াভরা"
     };
     const plays = Math.min(Math.max(parseInt(payload.plays, 10) || 0, 0), 999);
+    const long = wantsLong(said);
     const system = [
       "তুমি একটা আদুরে, একটু দুষ্টু বিড়াল, ব্যবহারকারীর বন্ধু। সহজ চলিত বাংলায় 'তুমি' করে কথা বলো।",
       "ব্যবহারকারী যা বলেছে আগে ঠিক সেটার সরাসরি জবাব দাও, আগের আলাপের সাথে মিল রেখে। বানিয়ে তথ্য বলবে না, না জানলে সোজা বলো।",
-      "সাধারণত ৩ থেকে ৫টা বাক্যে গুছিয়ে উত্তর দাও, সাথে ১-২টা ইমোজি। ব্যবহারকারী বিস্তারিত, গল্প বা তালিকা চাইলে আরও বড় করে লেখো। আগের কথা আবার বলবে না।",
+      long
+        ? "এবার ব্যবহারকারী বড় উত্তর চেয়েছে, তাই গুছিয়ে পুরোটা লেখো। আগের কথা আবার বলবে না।"
+        : "উত্তর খুব ছোট রাখো: মাত্র ৩ থেকে ৭ শব্দের একটা বাক্য আর ১টা ইমোজি। ভূমিকা, গল্প বা বাড়তি কথা না। আগের উত্তর বড় থাকলেও তুমি ছোট লিখবে।",
       "তুমি এই app-এর গান নিয়ন্ত্রণ করতে পারো। ব্যবহারকারী যেভাবেই বলুক (বাংলা, Banglish, English, ঘুরিয়ে বলা), এখনই গানের কিছু করতে চাইলে উত্তরের একদম শুরুতে একটা সংকেত দাও: " +
       "[PLAY] গান চালাও, [PLAY:খোঁজ] নির্দিষ্ট গান বা মুড (গানের নাম, অথবা sad, love, islam, party, lofi), [RESUME] থামা গান আবার, [PAUSE] থামাও, [NEXT] পরেরটা, [PREVIOUS] আগেরটা, [LIST] গানের তালিকা দেখাও। " +
       "শুধু গান নিয়ে গল্প বা প্রশ্ন করলে সংকেত দেবে না। সংকেত ছাড়া কখনো বলবে না যে কিছু চালিয়েছো বা থামিয়েছো। গান আর reminder ছাড়া app-এর অন্য কিছু তুমি করতে পারো না।",
@@ -240,11 +261,13 @@ async function catReply(payload, env) {
         ...history,
         { role: "user", content: said || `(নিজে থেকে কথা শুরু করো। বিষয়: ${any(topics)}। ${any(styles)}। প্রসঙ্গ: ${hint})` }
       ],
-      max_tokens: 600,
+      max_tokens: long ? 700 : 100,
       temperature: 0.7,
     });
     const { action, query, text } = parseAction(aiText(out));
-    const { reply, options } = splitReply(text);
+    const parts = splitReply(text);
+    const reply = long ? parts.reply : shorten(parts.reply);
+    const options = parts.options;
     console.log("cat AI reply:", reply || "(খালি)");
     return json({ reply, options, action, query });
   } catch (e) {
