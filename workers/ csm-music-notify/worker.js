@@ -193,6 +193,15 @@ function wantsLong(said) {
     .test(said.normalize("NFC")) ;
 }
 
+// সীমায় ঠেকে থেমে গেলে শেষের অসম্পূর্ণ বাক্যটা বাদ, যাতে কাটা কথা না যায়
+function wholeSentences(out, limit) {
+  const text = aiText(out);
+  const cut = out?.choices?.[0]?.finish_reason === "length" || (out?.usage?.completion_tokens || 0) >= limit;
+  if (!cut) return text;
+  const whole = text.match(/^[\s\S]*(?:[।?!\n]|\p{Extended_Pictographic})/u);
+  return whole ? whole[0].trim() : "আবার একটু বলবে? 🥺";
+}
+
 // model বেশি লিখে ফেললে প্রথম এক-দুই বাক্যই রাখে
 function shorten(text) {
   const sentences = text.match(/[^।?!\n]+[।?!]*[^\u0980-\u09FFa-zA-Z0-9।?!\n]*/g) || [text];
@@ -255,16 +264,17 @@ async function catReply(payload, env) {
       "ব্যবহারকারী মনের কথা বললে মন দিয়ে সাড়া দাও, আর কথা চালাতে দরকার হলে শেষে একটা সহজ প্রশ্ন করো। " +
       "সে নিজের ক্ষতি করা বা মরে যাওয়ার কথা বললে মজা করবে না: গুরুত্ব দিয়ে বলো এখনই বিশ্বাসের কারো কাছে যেতে, আর বিপদ থাকলে ৯৯৯ নম্বরে ফোন করতে।"
     ].filter(Boolean).join(" ");
+    const messages = [
+      { role: "system", content: system },
+      ...history,
+      { role: "user", content: said || `(নিজে থেকে কথা শুরু করো। বিষয়: ${any(topics)}। ${any(styles)}। প্রসঙ্গ: ${hint})` }
+    ];
+    // দৈর্ঘ্য ঠিক করে উপরের নির্দেশ; max_tokens শুধু নিরাপত্তার সীমা, তাই অনেকটা বড়
+    const limit = long ? 1500 : 500;
     const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-      messages: [
-        { role: "system", content: system },
-        ...history,
-        { role: "user", content: said || `(নিজে থেকে কথা শুরু করো। বিষয়: ${any(topics)}। ${any(styles)}। প্রসঙ্গ: ${hint})` }
-      ],
-      max_tokens: long ? 700 : 100,
-      temperature: 0.7,
+      messages, max_tokens: limit, temperature: 0.7,
     });
-    const { action, query, text } = parseAction(aiText(out));
+    const { action, query, text } = parseAction(wholeSentences(out, limit));
     const parts = splitReply(text);
     const reply = long ? parts.reply : shorten(parts.reply);
     const options = parts.options;
@@ -286,13 +296,13 @@ async function packReply(payload, env) {
         { role: "system", content: "তুমি একটা আদুরে দুষ্টু বিড়াল। শুধু সহজ বাংলায় লেখো। প্রথম লাইনে একটা নতুন আড্ডার বিষয়ের ছোট নাম (ইমোজি সহ)। পরের ৮ লাইনে সেই বিষয়ে ৮টা ভিন্ন ধরনের ছোট কথা: প্রশ্ন, খোঁচা, গল্প, চ্যালেঞ্জ। আর কিছু লিখবে না।" },
         { role: "user", content: `এই বিষয়গুলো বাদ: ${known.join(", ")}` }
       ],
-      max_tokens: 600,
+      max_tokens: 1500,
       temperature: 0.9,
     });
-    const [title = "", ...rest] = aiText(out).split("\n")
+    const [title = "", ...rest] = wholeSentences(out, 1500).split("\n")
       .map(t => t.replace(/^\s*([-*•#]+|[0-9০-৯]+[.)।])\s*/, "").trim())
       .filter(t => /[\u0980-\u09FF]/.test(t));
-    return json({ title: title.slice(0, 30), lines: rest.slice(0, 8).map(t => t.slice(0, 200)) });
+    return json({ title: title.slice(0, 30), lines: rest.slice(0, 8).map(t => t.slice(0, 600)) });
   } catch (e) {
     return json({ error: e.message || String(e) }, 500);
   }
