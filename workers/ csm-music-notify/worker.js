@@ -158,6 +158,15 @@ function aiText(out) {
   return String(out?.choices?.[0]?.message?.content || out?.response || "");
 }
 
+function partOfDay(h) {
+  if (h < 5) return "গভীর রাত";
+  if (h < 12) return "সকাল";
+  if (h < 16) return "দুপুর";
+  if (h < 18) return "বিকেল";
+  if (h < 20) return "সন্ধ্যা";
+  return "রাত";
+}
+
 // ---------- Cat AI (Workers AI; binding-এর নাম: AI) ----------
 async function catReply(payload, env) {
   try {
@@ -171,7 +180,7 @@ async function catReply(payload, env) {
     const out = await env.AI.run(env.CAT_MODEL || "@cf/google/gemma-4-26b-a4b-it", {
       messages: [
         { role: "system", content: "তুমি একটা আদুরে, দুষ্টু বিড়াল, ব্যবহারকারীর বন্ধু। শুধু সহজ বাংলায়, সর্বোচ্চ ২টা ছোট বাক্যে, ১টা ইমোজি সহ বলবে। আগের কথাগুলো আবার বলবে না। প্রথম লাইনে তোমার কথা, তারপর ব্যবহারকারী উত্তরে বলতে পারে এমন ২টা খুব ছোট কথা আলাদা আলাদা লাইনে। আর কিছু লিখবে না।" },
-        { role: "user", content: `এখন সময় ${Number(payload.hour) || 0} টা। ${said ? `ব্যবহারকারী বলল: ${said}। তার জবাব দাও।` : `বিষয়: ${any(topics)}। ${any(styles)}।`} প্রসঙ্গ: ${hint}। আগের কথা: ${recent.join(" / ")}` }
+        { role: "user", content: `এখন ${partOfDay((new Date().getUTCHours() + 6) % 24)}। দরকার না হলে সময়ের কথা তুলবে না। ${said ? `ব্যবহারকারী বলল: ${said}। তার জবাব দাও।` : `বিষয়: ${any(topics)}। ${any(styles)}।`} প্রসঙ্গ: ${hint}। আগের কথা: ${recent.join(" / ")}` }
       ],
       max_tokens: 160,
       temperature: 0.9,
