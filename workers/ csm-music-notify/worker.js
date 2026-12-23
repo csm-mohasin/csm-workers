@@ -153,6 +153,32 @@ function stringField(doc, name) {
   return doc?.fields?.[name]?.stringValue || null;
 }
 
+// ---------- Cat AI (Workers AI; binding-এর নাম: AI) ----------
+async function catReply(payload, env) {
+  try {
+    await verifyFirebaseIdToken(String(payload.idToken || ""), env.FCM_PROJECT_ID);
+    const recent = (Array.isArray(payload.recent) ? payload.recent : []).slice(-6).map(t => String(t).slice(0, 300));
+    const said = String(payload.said || "").slice(0, 100);
+    const hint = String(payload.hint || "").slice(0, 40);
+    const topics = ["খাবার", "গান", "ঘুম", "স্বপ্ন", "পড়া বা কাজ", "বন্ধু", "প্রকৃতি", "মজার কল্পনা", "ছোটবেলা", "শরীরের যত্ন"];
+    const styles = ["একটা প্রশ্ন করো", "হালকা খোঁচা দাও", "ছোট্ট গল্প বলো", "ছোট চ্যালেঞ্জ দাও", "আদর করে কিছু বলো"];
+    const any = a => a[Math.floor(Math.random() * a.length)];
+    const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.1-8b-instruct", {
+      messages: [
+        { role: "system", content: "তুমি একটা আদুরে, দুষ্টু বিড়াল, ব্যবহারকারীর বন্ধু। শুধু সহজ বাংলায়, সর্বোচ্চ ২টা ছোট বাক্যে, ১টা ইমোজি সহ বলবে। আগের কথাগুলো আবার বলবে না। প্রথম লাইনে তোমার কথা, তারপর ব্যবহারকারী উত্তরে বলতে পারে এমন ২টা খুব ছোট কথা আলাদা আলাদা লাইনে। আর কিছু লিখবে না।" },
+        { role: "user", content: `এখন সময় ${Number(payload.hour) || 0} টা। ${said ? `ব্যবহারকারী বলল: ${said}। তার জবাব দাও।` : `বিষয়: ${any(topics)}। ${any(styles)}।`} প্রসঙ্গ: ${hint}। আগের কথা: ${recent.join(" / ")}` }
+      ],
+      max_tokens: 160,
+      temperature: 0.9
+    });
+    const [reply = "", ...rest] = String(out.response || "").split("\n").map(t => t.trim()).filter(Boolean);
+    const options = rest.map(t => t.replace(/^[-*•\d.)\s]+/, "").slice(0, 30)).filter(Boolean).slice(0, 2);
+    return json({ reply, options });
+  } catch (e) {
+    return json({ error: e.message || String(e) }, 500);
+  }
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS_HEADERS });
@@ -164,6 +190,8 @@ export default {
     } catch {
       return json({ error: "Body-টা valid JSON না" }, 400);
     }
+
+    if (payload?.type === "cat") return catReply(payload, env);
 
     const { idToken, target, title, body, videoId, button, image, nid } = payload || {};
     if (!idToken || !target || !title || !body) {
