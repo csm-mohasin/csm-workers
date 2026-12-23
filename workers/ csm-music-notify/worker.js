@@ -190,9 +190,12 @@ async function catReply(payload, env) {
       name ? `ব্যবহারকারীর নাম ${name}। মাঝে মাঝে নাম ধরে ডাকো।` : "",
       song ? `এখন বাজছে: ${song}। প্রাসঙ্গিক হলে গানটার কথা বলো।` : "",
       `এখন ${partOfDay((new Date().getUTCHours() + 6) % 24)}। দরকার না হলে সময়ের কথা তুলবে না।`,
-      "প্রথম লাইনে তোমার কথা, তারপর ব্যবহারকারী উত্তরে বলতে পারে এমন ২টা খুব ছোট কথা আলাদা লাইনে। আর কিছু লিখবে না।"
+      "প্রথম লাইনে তোমার (ক্যাটের) কথা/প্রশ্ন লেখো। এরপর আলাদা ২টা লাইনে — ব্যবহারকারী এখন উত্তরে ঠিক যা টাইপ করে পাঠাতে পারে, সেই বাক্য দুটো হুবহু 'আমি/উত্তরদাতা' হিসেবে (first-person) লেখো, কখনোই তোমার নিজের আরেকটা প্রশ্ন বা মন্তব্য না। " +
+      "ভুল উদাহরণ (এরকম লিখো না, এটা ক্যাটের কথার মতো শোনাচ্ছে): 'বলবে নাকি?' / 'শুনতে ইচ্ছে করছে কি তোমার?'। " +
+      "সঠিক উদাহরণ (ব্যবহারকারীর কথার মতো, সংক্ষিপ্ত, সরাসরি উত্তর): 'হ্যাঁ, বলছি' / 'আরেকদিন বলবো' / 'হুম, শুনবো' / 'এখন থাক'। " +
+      "আর কিছু লিখবে না — শুধু এই ৩টা লাইন।"
     ].filter(Boolean).join(" ");
-    const out = await env.AI.run(env.CAT_MODEL || "@cf/google/gemma-4-26b-a4b-it", {
+    const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
       messages: [
         { role: "system", content: system },
         ...history,
@@ -200,7 +203,6 @@ async function catReply(payload, env) {
       ],
       max_tokens: 160,
       temperature: 0.7,
-      chat_template_kwargs: { enable_thinking: false }
     });
     const [reply = "", ...rest] = aiText(out).split("\n").map(t => t.trim()).filter(Boolean);
     const options = rest.map(t => t.replace(/^[-*•\d.)\s]+/, "").slice(0, 30)).filter(Boolean).slice(0, 2);
@@ -217,14 +219,13 @@ async function packReply(payload, env) {
   try {
     await verifyFirebaseIdToken(String(payload.idToken || ""), env.FCM_PROJECT_ID);
     const known = (Array.isArray(payload.known) ? payload.known : []).slice(-20).map(t => String(t).slice(0, 30));
-    const out = await env.AI.run(env.CAT_MODEL || "@cf/google/gemma-4-26b-a4b-it", {
+    const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
       messages: [
         { role: "system", content: "তুমি একটা আদুরে দুষ্টু বিড়াল। শুধু সহজ বাংলায় লেখো। প্রথম লাইনে একটা নতুন আড্ডার বিষয়ের ছোট নাম (ইমোজি সহ)। পরের ৮ লাইনে সেই বিষয়ে ৮টা ভিন্ন ধরনের ছোট কথা: প্রশ্ন, খোঁচা, গল্প, চ্যালেঞ্জ। আর কিছু লিখবে না।" },
         { role: "user", content: `এই বিষয়গুলো বাদ: ${known.join(", ")}` }
       ],
       max_tokens: 600,
       temperature: 0.9,
-      chat_template_kwargs: { enable_thinking: false }
     });
     const [title = "", ...rest] = aiText(out).split("\n")
       .map(t => t.replace(/^\s*([-*•#]+|[0-9০-৯]+[.)।])\s*/, "").trim())
