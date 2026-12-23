@@ -171,19 +171,35 @@ function partOfDay(h) {
 async function catReply(payload, env) {
   try {
     await verifyFirebaseIdToken(String(payload.idToken || ""), env.FCM_PROJECT_ID);
-    const recent = (Array.isArray(payload.recent) ? payload.recent : []).slice(-6).map(t => String(t).slice(0, 300));
+    const name = String(payload.name || "").slice(0, 40);
+    const song = String(payload.song || "").slice(0, 80);
+    const history = (Array.isArray(payload.history) ? payload.history : []).slice(-8).map(m => ({
+      role: m?.r === "user" ? "user" : "assistant",
+      content: String(m?.t || "").slice(0, 300)
+    }));
     const said = String(payload.said || "").slice(0, 100);
     const hint = String(payload.hint || "").slice(0, 40);
     const topics = ["খাবার", "গান", "ঘুম", "স্বপ্ন", "পড়া বা কাজ", "বন্ধু", "প্রকৃতি", "মজার কল্পনা", "ছোটবেলা", "শরীরের যত্ন"];
     const styles = ["একটা প্রশ্ন করো", "হালকা খোঁচা দাও", "ছোট্ট গল্প বলো", "ছোট চ্যালেঞ্জ দাও", "আদর করে কিছু বলো"];
     const any = a => a[Math.floor(Math.random() * a.length)];
+    const system = [
+      "তুমি একটা আদুরে, একটু দুষ্টু বিড়াল, ব্যবহারকারীর বন্ধু। সহজ চলিত বাংলায় 'তুমি' করে কথা বলো।",
+      "ব্যবহারকারী যা বলেছে আগে ঠিক সেটার সরাসরি জবাব দাও, আগের আলাপের সাথে মিল রেখে। বানিয়ে তথ্য বলবে না, না জানলে সোজা বলো।",
+      "সর্বোচ্চ ২টা ছোট বাক্য আর ১টা ইমোজি। আগের কথা আবার বলবে না।",
+      "ঢংটা এরকম: 'অনেকক্ষণ ফোন চালাচ্ছো তো! একটু চোখ বিশ্রাম দাও 👀' / 'আহা... কী হয়েছে বলবে? 🥺' / 'হাহা ধরা পড়ে গেছো! ২৫ মিনিট মন দিয়ে করবে? 😹'",
+      name ? `ব্যবহারকারীর নাম ${name}। মাঝে মাঝে নাম ধরে ডাকো।` : "",
+      song ? `এখন বাজছে: ${song}। প্রাসঙ্গিক হলে গানটার কথা বলো।` : "",
+      `এখন ${partOfDay((new Date().getUTCHours() + 6) % 24)}। দরকার না হলে সময়ের কথা তুলবে না।`,
+      "প্রথম লাইনে তোমার কথা, তারপর ব্যবহারকারী উত্তরে বলতে পারে এমন ২টা খুব ছোট কথা আলাদা লাইনে। আর কিছু লিখবে না।"
+    ].filter(Boolean).join(" ");
     const out = await env.AI.run(env.CAT_MODEL || "@cf/google/gemma-4-26b-a4b-it", {
       messages: [
-        { role: "system", content: "তুমি একটা আদুরে, দুষ্টু বিড়াল, ব্যবহারকারীর বন্ধু। শুধু সহজ বাংলায়, সর্বোচ্চ ২টা ছোট বাক্যে, ১টা ইমোজি সহ বলবে। আগের কথাগুলো আবার বলবে না। প্রথম লাইনে তোমার কথা, তারপর ব্যবহারকারী উত্তরে বলতে পারে এমন ২টা খুব ছোট কথা আলাদা আলাদা লাইনে। আর কিছু লিখবে না।" },
-        { role: "user", content: `এখন ${partOfDay((new Date().getUTCHours() + 6) % 24)}। দরকার না হলে সময়ের কথা তুলবে না। ${said ? `ব্যবহারকারী বলল: ${said}। তার জবাব দাও।` : `বিষয়: ${any(topics)}। ${any(styles)}।`} প্রসঙ্গ: ${hint}। আগের কথা: ${recent.join(" / ")}` }
+        { role: "system", content: system },
+        ...history,
+        { role: "user", content: said || `(নিজে থেকে কথা শুরু করো। বিষয়: ${any(topics)}। ${any(styles)}। প্রসঙ্গ: ${hint})` }
       ],
       max_tokens: 160,
-      temperature: 0.9,
+      temperature: 0.7,
       chat_template_kwargs: { enable_thinking: false }
     });
     const [reply = "", ...rest] = aiText(out).split("\n").map(t => t.trim()).filter(Boolean);
