@@ -179,6 +179,28 @@ async function catReply(payload, env) {
   }
 }
 
+// AI নিজে একটা নতুন আড্ডার বিষয় বানায়; app সেটা offline-এর জন্য জমা রাখে
+async function packReply(payload, env) {
+  try {
+    await verifyFirebaseIdToken(String(payload.idToken || ""), env.FCM_PROJECT_ID);
+    const known = (Array.isArray(payload.known) ? payload.known : []).slice(-20).map(t => String(t).slice(0, 30));
+    const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.1-8b-instruct", {
+      messages: [
+        { role: "system", content: "তুমি একটা আদুরে দুষ্টু বিড়াল। শুধু সহজ বাংলায় লেখো। প্রথম লাইনে একটা নতুন আড্ডার বিষয়ের ছোট নাম (ইমোজি সহ)। পরের ৮ লাইনে সেই বিষয়ে ৮টা ভিন্ন ধরনের ছোট কথা: প্রশ্ন, খোঁচা, গল্প, চ্যালেঞ্জ। আর কিছু লিখবে না।" },
+        { role: "user", content: `এই বিষয়গুলো বাদ: ${known.join(", ")}` }
+      ],
+      max_tokens: 600,
+      temperature: 0.9
+    });
+    const [title = "", ...rest] = String(out.response || "").split("\n")
+      .map(t => t.replace(/^\s*([-*•#]+|[0-9০-৯]+[.)।])\s*/, "").trim())
+      .filter(t => /[\u0980-\u09FF]/.test(t));
+    return json({ title: title.slice(0, 30), lines: rest.slice(0, 8).map(t => t.slice(0, 200)) });
+  } catch (e) {
+    return json({ error: e.message || String(e) }, 500);
+  }
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { headers: CORS_HEADERS });
@@ -192,6 +214,8 @@ export default {
     }
 
     if (payload?.type === "cat") return catReply(payload, env);
+
+    if (payload?.type === "pack") return packReply(payload, env);
 
     const { idToken, target, title, body, videoId, button, image, nid } = payload || {};
     if (!idToken || !target || !title || !body) {
