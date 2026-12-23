@@ -173,8 +173,10 @@ async function catReply(payload, env) {
     });
     const [reply = "", ...rest] = String(out.response || "").split("\n").map(t => t.trim()).filter(Boolean);
     const options = rest.map(t => t.replace(/^[-*•\d.)\s]+/, "").slice(0, 30)).filter(Boolean).slice(0, 2);
+    console.log("cat AI reply:", reply || "(খালি)");
     return json({ reply, options });
   } catch (e) {
+    console.error("cat AI error:", e.message || String(e));
     return json({ error: e.message || String(e) }, 500);
   }
 }
