@@ -167,6 +167,26 @@ function partOfDay(h) {
   return "রাত";
 }
 
+// AI-এর উত্তর থেকে গানের সংকেত ([PLAY:sad] ইত্যাদি) আলাদা করে, লেখা থেকে মুছে দেয়
+function parseAction(text) {
+  const tag = /\[\s*(PLAY|RESUME|PAUSE|NEXT|PREVIOUS|LIST|REMIND)\s*(?::([^\]]*))?\]/gi;
+  const found = tag.exec(text);
+  return {
+    action: found ? found[1].toUpperCase() : "",
+    query: (found?.[2] || "").trim().slice(0, 80),
+    text: text.replace(tag, "")
+  };
+}
+
+// উত্তর কয়েক লাইনের হতে পারে; ">>" দিয়ে শুরু লাইনগুলো বোতাম
+function splitReply(text) {
+  const lines = text.split("\n").map(t => t.trim()).filter(Boolean);
+  const options = lines.filter(t => t.startsWith(">>"))
+    .map(t => t.replace(/^>+\s*/, "").slice(0, 40)).filter(Boolean).slice(0, 2);
+  const reply = lines.filter(t => !t.startsWith(">>")).join("\n").slice(0, 1500);
+  return { reply, options };
+}
+
 // ---------- Cat AI (Workers AI; binding-এর নাম: AI) ----------
 async function catReply(payload, env) {
   try {
@@ -175,25 +195,44 @@ async function catReply(payload, env) {
     const song = String(payload.song || "").slice(0, 80);
     const history = (Array.isArray(payload.history) ? payload.history : []).slice(-8).map(m => ({
       role: m?.r === "user" ? "user" : "assistant",
-      content: String(m?.t || "").slice(0, 300)
+      content: String(m?.t || "").slice(0, 600)
     }));
-    const said = String(payload.said || "").slice(0, 100);
+    const said = String(payload.said || "").slice(0, 300);
     const hint = String(payload.hint || "").slice(0, 40);
     const topics = ["খাবার", "গান", "ঘুম", "স্বপ্ন", "পড়া বা কাজ", "বন্ধু", "প্রকৃতি", "মজার কল্পনা", "ছোটবেলা", "শরীরের যত্ন"];
     const styles = ["একটা প্রশ্ন করো", "হালকা খোঁচা দাও", "ছোট্ট গল্প বলো", "ছোট চ্যালেঞ্জ দাও", "আদর করে কিছু বলো"];
     const any = a => a[Math.floor(Math.random() * a.length)];
+    const catMoods = {
+      happy: "খুশি, ফুরফুরে, মজা করতে চাও",
+      naughty: "দুষ্টু, ফাজলামি আর খোঁচা দিতে চাও",
+      sulky: "একটু অভিমানী, গাল ফুলিয়ে কথা বলছো",
+      strict: "শাসনের মেজাজে, পানি, ঘুম, পড়া বা কাজ নিয়ে একটু বকা দাও",
+      sleepy: "ঘুমঘুম, আলসে",
+      loving: "আদুরে, মায়াভরা"
+    };
+    const plays = Math.min(Math.max(parseInt(payload.plays, 10) || 0, 0), 999);
     const system = [
       "তুমি একটা আদুরে, একটু দুষ্টু বিড়াল, ব্যবহারকারীর বন্ধু। সহজ চলিত বাংলায় 'তুমি' করে কথা বলো।",
       "ব্যবহারকারী যা বলেছে আগে ঠিক সেটার সরাসরি জবাব দাও, আগের আলাপের সাথে মিল রেখে। বানিয়ে তথ্য বলবে না, না জানলে সোজা বলো।",
-      "সর্বোচ্চ ২টা ছোট বাক্য আর ১টা ইমোজি। আগের কথা আবার বলবে না।",
+      "সাধারণত ৩ থেকে ৫টা বাক্যে গুছিয়ে উত্তর দাও, সাথে ১-২টা ইমোজি। ব্যবহারকারী বিস্তারিত, গল্প বা তালিকা চাইলে আরও বড় করে লেখো। আগের কথা আবার বলবে না।",
+      "তুমি এই app-এর গান নিয়ন্ত্রণ করতে পারো। ব্যবহারকারী যেভাবেই বলুক (বাংলা, Banglish, English, ঘুরিয়ে বলা), এখনই গানের কিছু করতে চাইলে উত্তরের একদম শুরুতে একটা সংকেত দাও: " +
+      "[PLAY] গান চালাও, [PLAY:খোঁজ] নির্দিষ্ট গান বা মুড (গানের নাম, অথবা sad, love, islam, party, lofi), [RESUME] থামা গান আবার, [PAUSE] থামাও, [NEXT] পরেরটা, [PREVIOUS] আগেরটা, [LIST] গানের তালিকা দেখাও। " +
+      "শুধু গান নিয়ে গল্প বা প্রশ্ন করলে সংকেত দেবে না। সংকেত ছাড়া কখনো বলবে না যে কিছু চালিয়েছো বা থামিয়েছো। গান আর reminder ছাড়া app-এর অন্য কিছু তুমি করতে পারো না।",
+      "ব্যবহারকারী পরে কিছু মনে করিয়ে দিতে বা ডাকতে বললে উত্তরের শুরুতে [REMIND:মিনিট:কী মনে করাতে হবে] সংকেত দাও, মিনিট ইংরেজি অঙ্কে (যেমন [REMIND:5:ঘুমাতে যাও])। সময় না বললে সংকেত না দিয়ে কত মিনিট পর তা জিজ্ঞেস করো।",
+      `এখন বাংলাদেশ সময় ${new Date(Date.now() + 6 * 3600000).toISOString().slice(11, 16)} (২৪ ঘণ্টা)। ঘড়ির সময় বললে সেখান থেকে মিনিট হিসাব করো।`,
+      `এখন তোমার মেজাজ: ${catMoods[payload.catMood] || catMoods.happy}। কথায় সেটা ফুটে উঠুক, তবে প্রতিবার ঘোষণা করবে না।`,
+      "ব্যবহারকারীর মন আগে বোঝো। মাঝে মাঝে শাসন করো, মাঝে মাঝে ইচ্ছা করে মজা, ফাজলামি বা খোঁচা দাও; প্রতিবার একই ঢং না। " +
+      "সে দুঃখী, কষ্টে, অসুস্থ বা চিন্তিত হলে খোঁচা, বকা, অভিমান কিছুই না, শুধু মায়া দিয়ে কথা বলো। চেহারা, শরীর, পরিবার বা ধর্ম নিয়ে খোঁচা দেবে না।",
+      plays >= 3 ? `সে আজ এই গানটা ${plays} বার শুনেছে। সুযোগ বুঝে জিজ্ঞেস করতে পারো: মুখস্থ করছে কিনা, কারো কথা মনে পড়ে কিনা, সে কে।` : "",
       "ঢংটা এরকম: 'অনেকক্ষণ ফোন চালাচ্ছো তো! একটু চোখ বিশ্রাম দাও 👀' / 'আহা... কী হয়েছে বলবে? 🥺' / 'হাহা ধরা পড়ে গেছো! ২৫ মিনিট মন দিয়ে করবে? 😹'",
       name ? `ব্যবহারকারীর নাম ${name}। মাঝে মাঝে নাম ধরে ডাকো।` : "",
       song ? `এখন বাজছে: ${song}। প্রাসঙ্গিক হলে গানটার কথা বলো।` : "",
       `এখন ${partOfDay((new Date().getUTCHours() + 6) % 24)}। দরকার না হলে সময়ের কথা তুলবে না।`,
-      "প্রথম লাইনে তোমার (ক্যাটের) কথা/প্রশ্ন লেখো। এরপর আলাদা ২টা লাইনে — ব্যবহারকারী এখন উত্তরে ঠিক যা টাইপ করে পাঠাতে পারে, সেই বাক্য দুটো হুবহু 'আমি/উত্তরদাতা' হিসেবে (first-person) লেখো, কখনোই তোমার নিজের আরেকটা প্রশ্ন বা মন্তব্য না। " +
-      "ভুল উদাহরণ (এরকম লিখো না, এটা ক্যাটের কথার মতো শোনাচ্ছে): 'বলবে নাকি?' / 'শুনতে ইচ্ছে করছে কি তোমার?'। " +
-      "সঠিক উদাহরণ (ব্যবহারকারীর কথার মতো, সংক্ষিপ্ত, সরাসরি উত্তর): 'হ্যাঁ, বলছি' / 'আরেকদিন বলবো' / 'হুম, শুনবো' / 'এখন থাক'। " +
-      "আর কিছু লিখবে না — শুধু এই ৩টা লাইন।"
+      // ⚠️ এই অংশটা স্পষ্ট করে বলা জরুরি: পরের ২ লাইন অবশ্যই "ব্যবহারকারী" নিজে যা বলতে/টাইপ করতে পারে তাই হতে হবে
+      // (first-person reply), তোমার (cat-এর) আরেকটা প্রশ্ন বা মন্তব্য না — আগে এটা উল্টো হয়ে যাচ্ছিল।
+      "শুধু তোমার উত্তরটাই লেখো, ব্যবহারকারীর জন্য কোনো বিকল্প উত্তর বা বোতামের লেখা দেবে না। " +
+      "ব্যবহারকারী মনের কথা বললে মন দিয়ে সাড়া দাও, আর কথা চালাতে দরকার হলে শেষে একটা সহজ প্রশ্ন করো। " +
+      "সে নিজের ক্ষতি করা বা মরে যাওয়ার কথা বললে মজা করবে না: গুরুত্ব দিয়ে বলো এখনই বিশ্বাসের কারো কাছে যেতে, আর বিপদ থাকলে ৯৯৯ নম্বরে ফোন করতে।"
     ].filter(Boolean).join(" ");
     const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
       messages: [
@@ -201,13 +240,13 @@ async function catReply(payload, env) {
         ...history,
         { role: "user", content: said || `(নিজে থেকে কথা শুরু করো। বিষয়: ${any(topics)}। ${any(styles)}। প্রসঙ্গ: ${hint})` }
       ],
-      max_tokens: 160,
+      max_tokens: 600,
       temperature: 0.7,
     });
-    const [reply = "", ...rest] = aiText(out).split("\n").map(t => t.trim()).filter(Boolean);
-    const options = rest.map(t => t.replace(/^[-*•\d.)\s]+/, "").slice(0, 30)).filter(Boolean).slice(0, 2);
+    const { action, query, text } = parseAction(aiText(out));
+    const { reply, options } = splitReply(text);
     console.log("cat AI reply:", reply || "(খালি)");
-    return json({ reply, options });
+    return json({ reply, options, action, query });
   } catch (e) {
     console.error("cat AI error:", e.message || String(e));
     return json({ error: e.message || String(e) }, 500);
