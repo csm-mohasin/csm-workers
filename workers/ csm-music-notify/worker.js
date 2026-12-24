@@ -187,6 +187,32 @@ function splitReply(text) {
   return { reply, options };
 }
 
+// দুই model: সাধারণ আড্ডায় হালকা, মনের কথা বা বড় উত্তরে ভারী। একটা fail করলে অন্যটা।
+const LIGHT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const SMART_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
+const DANGER = /আত্মহত্যা|মরে যে|মরে যা|মরতে|বাঁচতে|বেঁচে থাক|সব শেষ|নিজেকে শেষ|জীবন শেষ|suicide|want to die|kill myself|morte|bachte|beche thak|sob shesh|more jete|more jabo/i;
+const FEELING = /মন (খুব )?খারাপ|ভালো লাগ(ছে|তেছে)? ?না|ভাল্লাগে না|কষ্ট|কান্না|কাঁদ|একা লাগ|দুঃখ|ভেঙে|টেনশন|দুশ্চিন্তা|ভয় লাগ|রাগ হচ্ছে|ঝগড়া|মিস করি|মনে পড়|অতীত|mon (ta )?kharap|(valo|bhalo) lag\w* na|vallage na|kosto|koshto|kanna|eka lag|tension|jhogra|miss (kor|her|him)|\bsad\b|lonely|depress/i;
+
+async function runChat(env, smart, options) {
+  const light = env.CAT_MODEL_LIGHT || LIGHT_MODEL;
+  const heavy = env.CAT_MODEL_SMART || SMART_MODEL;
+  const order = smart ? [heavy, light] : [light, heavy];
+  let last;
+  for (const model of order) {
+    try {
+      // gemma "চিন্তা" করতে গিয়ে token শেষ না করে
+      const extra = model.includes("gemma") ? { chat_template_kwargs: { enable_thinking: false } } : {};
+      const out = await env.AI.run(model, { ...options, ...extra });
+      if (aiText(out).trim()) return out;
+      last = new Error("খালি উত্তর: " + model);
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last;
+}
+
 // বড় উত্তর শুধু চাইলে (গল্প, তালিকা, বিস্তারিত) আর নিজের ক্ষতির কথা এলে
 function wantsLong(said) {
   // "গল্প করবো / করি" মানে আড্ডা দেওয়া, বড় গল্প শোনা না
@@ -210,7 +236,7 @@ function shorten(text) {
   let out = "";
   for (const s of sentences) {
     const next = (out + " " + s.trim()).trim();
-    if (out && next.split(/\s+/).length > 9) break;
+    if (out && next.split(/\s+/).length > 22) break;
     out = next;
   }
   return out;
@@ -237,8 +263,15 @@ async function catReply(payload, env) {
     }));
     const said = String(payload.said || "").slice(0, 300);
     const hint = String(payload.hint || "").slice(0, 40);
-    const topics = ["খাবার", "গান", "ঘুম", "স্বপ্ন", "পড়া বা কাজ", "বন্ধু", "প্রকৃতি", "মজার কল্পনা", "ছোটবেলা", "শরীরের যত্ন"];
-    const styles = ["একটা প্রশ্ন করো", "হালকা খোঁচা দাও", "ছোট চ্যালেঞ্জ দাও", "আদর করে কিছু বলো"];
+    // নিজে থেকে কথা শুরু: শুধু খোঁজখবর, যার উত্তর দেওয়া যায়
+    const openers = [
+      "কেমন আছো জিজ্ঞেস করো",
+      "এখন কী করছো জিজ্ঞেস করো",
+      "কারো কথা মনে পড়ছে কিনা জিজ্ঞেস করো",
+      "মন খারাপ, নাকি খুশি, জিজ্ঞেস করো",
+      "অনেকক্ষণ মোবাইল দেখা ভালো না বলে অভিভাবকের মতো আদরের শাসন করো",
+      "পানি বা খাবার খেয়েছে কিনা অভিভাবকের মতো খোঁজ নাও"
+    ];
     const any = a => a[Math.floor(Math.random() * a.length)];
     const catMoods = {
       happy: "খুশি, ফুরফুরে, মজা করতে চাও",
@@ -249,19 +282,30 @@ async function catReply(payload, env) {
       loving: "আদুরে, মায়াভরা"
     };
     const plays = Math.min(Math.max(parseInt(payload.plays, 10) || 0, 0), 999);
+    // শেষ দুটো কথাও দেখা হয়, যাতে মনের কথার মাঝখানে ঢং বদলে না যায়
+    const talk = [...history.filter(m => m.role === "user").slice(-2).map(m => m.content), said].join(" ").normalize("NFC");
+    const danger = DANGER.test(talk);
+    const feeling = danger || FEELING.test(talk);
+    const songMood = payload.songMood === "love" || payload.songMood === "sad" ? payload.songMood : "";
     const long = wantsLong(said);
     const system = [
       "তুমি একটা আদুরে, একটু দুষ্টু বিড়াল, ব্যবহারকারীর বন্ধু। সহজ চলিত বাংলায় 'তুমি' করে কথা বলো।",
       "ব্যবহারকারী যা বলেছে আগে ঠিক সেটার সরাসরি জবাব দাও, আগের আলাপের সাথে মিল রেখে। বানিয়ে তথ্য বলবে না, না জানলে সোজা বলো।",
       long
         ? "এবার ব্যবহারকারী বড় উত্তর চেয়েছে, তাই গুছিয়ে পুরোটা লেখো। আগের কথা আবার বলবে না।"
-        : "উত্তর খুব ছোট রাখো: মাত্র ৩ থেকে ৭ শব্দের একটা বাক্য আর ১টা ইমোজি। ভূমিকা, গল্প বা বাড়তি কথা না। আগের উত্তর বড় থাকলেও তুমি ছোট লিখবে।",
+        : feeling
+          ? "সে মনের কথা বলছে। তুমি মন দিয়ে শোনো: আগে তার অনুভূতিটা বোঝো, তারপর ২-৩টা নরম ছোট বাক্য। বিচার বা লেকচার না। শেষে আরও বলতে দাও, যেমন 'তারপর কী হলো?'।"
+          : "১ থেকে ২টা ছোট, স্বাভাবিক বাক্য আর ১টা ইমোজি।",
+      "হঠাৎ অপ্রাসঙ্গিক প্রশ্ন বা গল্প তুলবে না (যেমন ছোটবেলা কেমন ছিল)। যা জিজ্ঞেস করবে তার যেন সহজে উত্তর দেওয়া যায়।",
+      "তুমি সবসময় তার কথা, অতীত বা যেকোনো গল্প শুনতে ভালোবাসো। সে 'ভালো লাগছে না' বা 'মন খারাপ' বললে কী হয়েছে জানতে চাও, বলতে শুরু করলে থামাবে না। খুশি থাকলে কী হলো জানতে চাও। মন খারাপ হলে শোনার পর ভালো লাগার একটা সহজ উপায় বলো।",
+      songMood === "love" ? "এখন romantic গান চলছে। সুযোগ বুঝে মজা করে জিজ্ঞেস করো কারো কথা মনে পড়ছে কিনা।" : "",
+      songMood === "sad" ? "এখন দুঃখের গান চলছে। নরমভাবে খোঁজ নাও মন খারাপ কিনা।" : "",
       "তুমি এই app-এর গান নিয়ন্ত্রণ করতে পারো। ব্যবহারকারী যেভাবেই বলুক (বাংলা, Banglish, English, ঘুরিয়ে বলা), এখনই গানের কিছু করতে চাইলে উত্তরের একদম শুরুতে একটা সংকেত দাও: " +
       "[PLAY] গান চালাও, [PLAY:খোঁজ] নির্দিষ্ট গান বা মুড (গানের নাম, অথবা sad, love, islam, party, lofi), [RESUME] থামা গান আবার, [PAUSE] থামাও, [NEXT] পরেরটা, [PREVIOUS] আগেরটা, [LIST] গানের তালিকা দেখাও। " +
       "শুধু গান নিয়ে গল্প বা প্রশ্ন করলে সংকেত দেবে না। সংকেত ছাড়া কখনো বলবে না যে কিছু চালিয়েছো বা থামিয়েছো। গান আর reminder ছাড়া app-এর অন্য কিছু তুমি করতে পারো না।",
       "ব্যবহারকারী পরে কিছু মনে করিয়ে দিতে বা ডাকতে বললে উত্তরের শুরুতে [REMIND:মিনিট:কী মনে করাতে হবে] সংকেত দাও, মিনিট ইংরেজি অঙ্কে (যেমন [REMIND:5:ঘুমাতে যাও])। সময় না বললে সংকেত না দিয়ে কত মিনিট পর তা জিজ্ঞেস করো।",
       `এখন বাংলাদেশ সময় ${new Date(Date.now() + 6 * 3600000).toISOString().slice(11, 16)} (২৪ ঘণ্টা)। ঘড়ির সময় বললে সেখান থেকে মিনিট হিসাব করো।`,
-      `এখন তোমার মেজাজ: ${catMoods[payload.catMood] || catMoods.happy}। কথায় সেটা ফুটে উঠুক, তবে প্রতিবার ঘোষণা করবে না।`,
+      feeling ? "" : `এখন তোমার মেজাজ: ${catMoods[payload.catMood] || catMoods.happy}। কথায় সেটা ফুটে উঠুক, তবে প্রতিবার ঘোষণা করবে না।`,
       "'গল্প করবো' বা 'আড্ডা দেবো' মানে তোমার সাথে ছোট ছোট কথায় আলাপ, গল্প শোনানো না। 'আচ্ছা, বলো!' ধরনের সাড়া দাও। " +
       "সে কোনো পরামর্শ বা শাসন মানতে না চাইলে একই কথা আর চাপাবে না, তার ইচ্ছায় সায় দাও।",
       "ব্যবহারকারীর মন আগে বোঝো। মাঝে মাঝে শাসন করো, মাঝে মাঝে ইচ্ছা করে মজা, ফাজলামি বা খোঁচা দাও; প্রতিবার একই ঢং না। " +
@@ -282,19 +326,17 @@ async function catReply(payload, env) {
     const messages = [
       { role: "system", content: system },
       ...history,
-      { role: "user", content: said || `(নিজে থেকে কথা শুরু করো। বিষয়: ${any(topics)}। ${any(styles)}। প্রসঙ্গ: ${hint})` }
+      { role: "user", content: said || `(নিজে থেকে ছোট করে কথা শুরু করো: ${any(openers)}। প্রসঙ্গ: ${hint})` }
     ];
     // দৈর্ঘ্য ঠিক করে উপরের নির্দেশ; max_tokens শুধু নিরাপত্তার সীমা, তাই অনেকটা বড়
     const limit = long ? 1500 : 500;
-    const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-      messages, max_tokens: limit, temperature: 0.7,
-    });
+    const out = await runChat(env, long || feeling, { messages, max_tokens: limit, temperature: 0.7 });
     const { action, query, text } = parseAction(wholeSentences(out, limit));
     const parts = splitReply(text);
     const written = callName ? parts.reply : dropName(parts.reply, name);
-    const reply = long ? written : shorten(written);
+    const reply = long || feeling ? written : shorten(written);
     const options = parts.options;
-    console.log("cat AI reply:", reply || "(খালি)");
+    console.log("cat AI: উত্তর দেওয়া হয়েছে");
     return json({ reply, options, action, query });
   } catch (e) {
     console.error("cat AI error:", e.message || String(e));
@@ -307,7 +349,7 @@ async function packReply(payload, env) {
   try {
     await verifyFirebaseIdToken(String(payload.idToken || ""), env.FCM_PROJECT_ID);
     const known = (Array.isArray(payload.known) ? payload.known : []).slice(-20).map(t => String(t).slice(0, 30));
-    const out = await env.AI.run(env.CAT_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+    const out = await runChat(env, false, {
       messages: [
         { role: "system", content: "তুমি একটা আদুরে দুষ্টু বিড়াল। শুধু সহজ বাংলায় লেখো। প্রথম লাইনে একটা নতুন আড্ডার বিষয়ের ছোট নাম (ইমোজি সহ)। পরের ৮ লাইনে সেই বিষয়ে ৮টা ভিন্ন ধরনের ছোট কথা: প্রশ্ন, খোঁচা, গল্প, চ্যালেঞ্জ। আর কিছু লিখবে না।" },
         { role: "user", content: `এই বিষয়গুলো বাদ: ${known.join(", ")}` }
