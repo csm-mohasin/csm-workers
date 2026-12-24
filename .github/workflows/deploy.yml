@@ -20,8 +20,17 @@ jobs:
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_BACKUP_API_TOKEN: ${{ secrets.CF_BACKUP_API_TOKEN }}
+          CF_BACKUP_ACCOUNT_ID: ${{ secrets.CF_BACKUP_ACCOUNT_ID }}
           EVENT: ${{ github.event_name }}
         run: |
+          set -euo pipefail
+
+          if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ]; then
+            echo "::error::Primary Cloudflare secrets CF_API_TOKEN and CF_ACCOUNT_ID are required."
+            exit 1
+          fi
+
           # Manual run = সব worker; push = শুধু বদলানো worker.js (ফোল্ডার নামে space থাকলেও ঠিক চলবে)
           if [ "$EVENT" = "workflow_dispatch" ]; then
             find workers -name worker.js > /tmp/files.txt
@@ -34,7 +43,36 @@ jobs:
             exit 0
           fi
 
-          FAILED=0
+          deploy_worker() {
+            local account_label="$1"
+            local account_id="$2"
+            local api_token="$3"
+            local worker_name="$4"
+            local file="$5"
+            local response http_code body success
+
+            echo "  → Account: $account_label"
+            response=$(curl -sS --connect-timeout 15 --max-time 60 -w "\n%{http_code}" -X PUT \
+              "https://api.cloudflare.com/client/v4/accounts/$account_id/workers/scripts/$worker_name" \
+              -H "Authorization: Bearer $api_token" \
+              -F 'metadata={"main_module":"worker.js","compatibility_date":"2024-09-23","keep_bindings":["plain_text","secret_text","ai"]};type=application/json' \
+              -F "worker.js=@$file;type=application/javascript+module")
+
+            http_code=$(printf '%s\n' "$response" | tail -n1)
+            body=$(printf '%s\n' "$response" | sed '$d')
+            success=$(printf '%s' "$body" | python3 -c "import sys,json; print(json.load(sys.stdin).get('success','false'))" 2>/dev/null || true)
+
+            if [ "$success" = "True" ] || [ "$success" = "true" ]; then
+              echo "  ✅ $worker_name deployed to $account_label."
+              return 0
+            fi
+
+            echo "  ❌ $worker_name deployment to $account_label failed (HTTP $http_code)."
+            printf '%s\n' "$body"
+            return 1
+          }
+
+          failed=0
           while IFS= read -r FILE; do
             [ -z "$FILE" ] && continue
             # workers/NAME/worker.js → NAME (আগে-পরের space কেটে)
@@ -44,28 +82,23 @@ jobs:
             echo "▶ Deploying: $WORKER_NAME"
             echo "  File: $FILE"
 
-            # keep_bindings: Cloudflare Dashboard এ সেট করা Variables/Secrets (FCM_* ইত্যাদি) মুছে যাবে না
-            RESPONSE=$(curl -s -w "\n%{http_code}" -X PUT \
-              "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/scripts/$WORKER_NAME" \
-              -H "Authorization: Bearer $CF_API_TOKEN" \
-              -F 'metadata={"main_module":"worker.js","compatibility_date":"2024-09-23","keep_bindings":["plain_text","secret_text"]};type=application/json' \
-              -F "worker.js=@$FILE;type=application/javascript+module")
+            if ! deploy_worker primary "$CF_ACCOUNT_ID" "$CF_API_TOKEN" "$WORKER_NAME" "$FILE"; then
+              failed=1
+            fi
 
-            HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
-            BODY=$(echo "$RESPONSE" | head -n -1)
-            SUCCESS=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('success','false'))" 2>/dev/null)
-
-            if [ "$SUCCESS" = "True" ] || [ "$SUCCESS" = "true" ]; then
-              echo "  ✅ $WORKER_NAME deployed successfully!"
-            else
-              echo "  ❌ $WORKER_NAME deploy FAILED (HTTP $HTTP_CODE)"
-              echo "  Full response: $BODY"
-              FAILED=1
+            # Keep the music AI/FCM worker available in the second Cloudflare account as backup.
+            if [ "$WORKER_NAME" = "csm-music-notify" ]; then
+              if [ -z "$CF_BACKUP_API_TOKEN" ] || [ -z "$CF_BACKUP_ACCOUNT_ID" ]; then
+                echo "::error::Backup secrets CF_BACKUP_API_TOKEN and CF_BACKUP_ACCOUNT_ID are required for csm-music-notify."
+                failed=1
+              elif ! deploy_worker backup "$CF_BACKUP_ACCOUNT_ID" "$CF_BACKUP_API_TOKEN" "$WORKER_NAME" "$FILE"; then
+                failed=1
+              fi
             fi
           done < /tmp/files.txt
 
           echo ""
-          if [ "$FAILED" = "1" ]; then
+          if [ "$failed" = "1" ]; then
             echo "❌ One or more workers failed to deploy. Check logs above."
             exit 1
           else
